@@ -98,8 +98,14 @@ fun Scanner(id: String?) {
     // Autosave every change. Once on disk, keep saving even at 0 pages, or deleted pages would come back after a restart.
     if (doc.pages.isEmpty() && !persisted.value) return@LaunchedEffect
     val d = doc
-    withContext(Dispatchers.IO) { saveDoc(d) }
-    persisted.value = true
+    try {
+      withContext(Dispatchers.IO) { saveDoc(d) }
+      persisted.value = true
+    } catch (e: kotlinx.coroutines.CancellationException) {
+      throw e
+    } catch (_: Exception) {
+      failure = "Your draft couldn't be saved. Please try again."
+    }
   }
   LaunchedEffect(doc) {
     // Render every shot whose settings changed since its last render.
@@ -139,6 +145,8 @@ fun Scanner(id: String?) {
       doc = saved
       back()
       saved.pdf?.let { openFile(it.path, it.name) }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+      throw e
     } catch (e: Exception) {
       failure = "The document couldn’t be scanned. Try again."
     }
@@ -178,7 +186,21 @@ fun Scanner(id: String?) {
         if (doc.pages.isNotEmpty()) Btn(if (doc.saved != null) "Update PDF" else "Save PDF", Modifier.fillMaxWidth(), I.filePdfBox, busy = saving) {
           scope.launch { saving = true; save(); saving = false; asking = false }
         }
-        Btn("Keep as draft", Modifier.fillMaxWidth(), I.contentSaveOutline, BtnKind.Secondary) { saveDoc(doc); asking = false; back() }
+        Btn("Keep as draft", Modifier.fillMaxWidth(), I.contentSaveOutline, BtnKind.Secondary, busy = saving) {
+          scope.launch {
+            saving = true
+            try {
+              withContext(Dispatchers.IO) { saveDoc(doc) }
+              asking = false
+              back()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+              throw e
+            } catch (_: Exception) {
+              failure = "Your draft couldn't be saved. Please try again."
+              asking = false
+            } finally { saving = false }
+          }
+        }
         Btn(if (doc.saved != null) "Discard changes" else "Discard scan", Modifier.fillMaxWidth(), I.deleteOutline, BtnKind.Danger) { discardChanges(doc); asking = false; back() }
         T("Drafts stay in Scan → Recent scans, even after closing the app.", Type.small, c.sub, Modifier.fillMaxWidth(), align = TextAlign.Center)
       }

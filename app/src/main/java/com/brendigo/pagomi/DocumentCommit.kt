@@ -46,8 +46,8 @@ internal fun publishDocument(dir: File, base: String, ext: String, write: (Outpu
   }
 }
 
-/** Atomically installs a fully downloaded file; never deletes the old copy first. */
-internal fun replaceDownloadedDocument(source: File, destination: File) {
+/** Atomically replaces a private file only after its complete new contents are synced. */
+internal fun atomicPrivateWrite(destination: File, write: (OutputStream) -> Unit) {
   val target = destination.canonicalFile
   val filesRoot = appContext.filesDir.canonicalFile
   val cacheRoot = appContext.cacheDir.canonicalFile
@@ -62,12 +62,10 @@ internal fun replaceDownloadedDocument(source: File, destination: File) {
   check(staging.isDirectory || staging.mkdirs() || staging.isDirectory)
   val temporary = File.createTempFile("download-", ".part", staging)
   try {
-    source.inputStream().use { input ->
-      FileOutputStream(temporary).use { output ->
-        input.copyTo(output)
-        output.flush()
-        output.fd.sync()
-      }
+    FileOutputStream(temporary).use { output ->
+      write(output)
+      output.flush()
+      output.fd.sync()
     }
     try {
       Os.rename(temporary.path, target.path)
@@ -78,6 +76,10 @@ internal fun replaceDownloadedDocument(source: File, destination: File) {
     temporary.delete()
   }
 }
+
+/** Atomically installs a fully downloaded file; never deletes the old copy first. */
+internal fun replaceDownloadedDocument(source: File, destination: File) =
+  atomicPrivateWrite(destination) { output -> source.inputStream().use { it.copyTo(output) } }
 
 internal fun safeDriveComponent(name: String): Boolean =
   name.isNotBlank() && cleanName(name) == name && name.none { it.isISOControl() }

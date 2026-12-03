@@ -124,6 +124,40 @@ class StorageSafetyTest {
       safeDriveDocument(rootFolder(), "folder/report.pdf"))
   }
 
+  @Test fun interruptedMetadataWritePreservesLastCommittedState() {
+    val file = File.createTempFile("metadata-", ".json", appContext.filesDir)
+    try {
+      atomicPrivateWrite(file) { it.write("previous".toByteArray()) }
+      assertThrows(java.io.IOException::class.java) {
+        atomicPrivateWrite(file) {
+          it.write("incomplete".toByteArray())
+          throw java.io.IOException("simulated failure")
+        }
+      }
+      assertEquals("previous", file.readText())
+      atomicPrivateWrite(file) { it.write("updated".toByteArray()) }
+      assertEquals("updated", file.readText())
+    } finally { file.delete() }
+  }
+
+  @Test fun savedScanMetadataSurvivesReload() {
+    val doc = newDoc()
+    try {
+      saveDoc(doc)
+      assertEquals(doc.id, loadDoc(doc.id)?.id)
+      val revised = doc.copy(name = "Revised scan")
+      saveDoc(revised)
+      assertEquals(revised.name, loadDoc(doc.id)?.name)
+    } finally { deleteDoc(doc.id) }
+  }
+
+  @Test fun scanIdCannotEscapePrivateScanDirectory() {
+    assertEquals(null, loadDoc("../drive-backup.json"))
+    assertThrows(IllegalArgumentException::class.java) {
+      saveDoc(newDoc().copy(id = "../outside"))
+    }
+  }
+
   @Test fun missingFileRenameDoesNotPublishInventedPath() {
     val name = "missing-${UUID.randomUUID()}.pdf"
     val file = File(rootFolder(), name)

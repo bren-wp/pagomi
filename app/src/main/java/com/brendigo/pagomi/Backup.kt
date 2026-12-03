@@ -80,8 +80,8 @@ object Backup {
   @Synchronized
   fun update(fn: (BackupState) -> BackupState) {
     val next = fn(state)
+    atomicPrivateWrite(file) { it.write(json.encodeToString(next).toByteArray(Charsets.UTF_8)) }
     state = next
-    try { file.writeText(json.encodeToString(next)) } catch (_: Exception) {}
   }
 
   // ── Drive API ───────────────────────────────────────────────────────────
