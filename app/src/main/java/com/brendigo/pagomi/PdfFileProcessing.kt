@@ -61,3 +61,26 @@ internal fun saveFileZip(base: String, files: List<Pair<String, File>>): Saved {
   Store.changed()
   return Saved(target.name, target.path, target.length(), target.lastModified())
 }
+
+/** PDFBox's scratch-file memory policy and destination stream avoid building a merged byte array. */
+internal fun writeMergedPdf(files: List<File>, output: OutputStream) {
+  require(files.size >= 2)
+  val merger = com.tom_roush.pdfbox.multipdf.PDFMergerUtility()
+  for (file in files) {
+    if (!file.isFile) fail("A selected document is no longer available.")
+    merger.addSource(file)
+  }
+  // PDFBox must not close the caller's fsync-capable stream.
+  merger.destinationStream = object : FilterOutputStream(output) {
+    override fun write(b: ByteArray, off: Int, len: Int) = out.write(b, off, len)
+    override fun close() = flush()
+  }
+  val scratch = com.tom_roush.pdfbox.io.MemoryUsageSetting.setupTempFileOnly().setTempDir(appContext.cacheDir)
+  merger.mergeDocuments(scratch)
+}
+
+internal fun saveMergedPdf(base: String, files: List<File>): Saved {
+  val target = publishDocument(rootFolder(), base, "pdf") { writeMergedPdf(files, it) }
+  Store.changed()
+  return Saved(target.name, target.path, target.length(), target.lastModified())
+}

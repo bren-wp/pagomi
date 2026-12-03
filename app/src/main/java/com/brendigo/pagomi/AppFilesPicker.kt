@@ -4,6 +4,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,18 +16,18 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
@@ -102,7 +104,7 @@ fun AppFilesPicker(multi: Boolean, already: List<String>, onClose: () -> Unit, o
   }
 
   FullSheet(onClose, c.bg) {
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().imePadding()) {
       Column(Modifier.background(c.surface).statusBarsPadding()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
           if (folder != null && needle.isEmpty()) IconBtn(I.arrowLeft, 24.dp, label = "Back") { folder = null }
@@ -136,13 +138,29 @@ fun AppFilesPicker(multi: Boolean, already: List<String>, onClose: () -> Unit, o
         }
       }
 
-      PagedColumn(Modifier.weight(1f).padding(16.dp)) {
+      BoxWithConstraints(Modifier.weight(1f).padding(horizontal = 16.dp, vertical = 8.dp)) {
+        val browse = !onDrive && needle.isEmpty() && folder == null
+        val folderRows = if (needle.isEmpty() && folder == null) folders else emptyList()
+        val browseCount = if (browse) 1 else 0
+        val total = browseCount + folderRows.size + shown.size
+        val rowHeight = 108.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+        val fullCapacity = (maxHeight / rowHeight).toInt().coerceAtLeast(1)
+        val capacity = ((maxHeight - if (total > fullCapacity) 52.dp else 0.dp).coerceAtLeast(1.dp) / rowHeight).toInt().coerceAtLeast(1)
+        var current by rememberSaveable(onDrive, folder, query, capacity) { mutableStateOf(0) }
+        val page = fixedListPage(total, current, capacity)
+        val folderStart = (page.start - browseCount).coerceIn(0, folderRows.size)
+        val folderEnd = (page.endExclusive - browseCount).coerceIn(0, folderRows.size)
+        val pageFolders = folderRows.subList(folderStart, folderEnd)
+        val fileStart = (page.start - browseCount - folderRows.size).coerceAtLeast(0)
+        val fileEnd = (page.endExclusive - browseCount - folderRows.size).coerceAtLeast(0)
+        val pageFiles = shown.subList(fileStart, fileEnd)
+        Column(Modifier.fillMaxSize()) {
         if (onDrive && drive == null && problem.isEmpty()) {
           Spinner(c.accent, modifier = Modifier.padding(top = 40.dp).align(Alignment.CenterHorizontally))
-          return@PagedColumn
+          return@Column
         }
         // Anything else on the phone (Downloads, other apps' files) through the system picker, from this same sheet.
-        if (!onDrive && needle.isEmpty() && folder == null) Group {
+        if (browse && page.start == 0) Group {
           ListRow(
             "Browse phone storage", first = true, lead = { Lead(I.cellphone) }, subtitle = "Downloads, documents and other folders", chevron = true,
             onClick = {
@@ -153,15 +171,15 @@ fun AppFilesPicker(multi: Boolean, already: List<String>, onClose: () -> Unit, o
             },
           )
         }
-        if (needle.isEmpty() && folder == null && folders.isNotEmpty()) {
+        if (pageFolders.isNotEmpty()) {
           GroupLabel("Folders", first = onDrive)
           Group {
-            folders.forEachIndexed { i, (name, n) ->
+            pageFolders.forEachIndexed { i, (name, n) ->
               ListRow(name, first = i == 0, lead = { FolderGlyph(32.dp) }, subtitle = plural(n, "PDF"), chevron = true, onClick = { folder = name })
             }
           }
         }
-        if (shown.isNotEmpty()) {
+        if (pageFiles.isNotEmpty()) {
           val allOn = shown.all { it.path in selected }
           GroupLabel(
             when {
@@ -176,7 +194,7 @@ fun AppFilesPicker(multi: Boolean, already: List<String>, onClose: () -> Unit, o
             },
           )
           Group {
-            shown.forEachIndexed { i, f ->
+            pageFiles.forEachIndexed { i, f ->
               val on = f.path in selected
               ListRow(
                 stem(f.name), first = i == 0, marquee = true, titleColor = if (on) c.accent else null,
@@ -189,7 +207,7 @@ fun AppFilesPicker(multi: Boolean, already: List<String>, onClose: () -> Unit, o
               )
             }
           }
-        } else {
+        } else if (total == 0) {
           Empty(
             { ToolArt("files", 80.dp) },
             when { needle.isNotEmpty() -> "No matching PDFs"; folder != null -> "This folder is empty"; else -> "No saved PDFs found" },
@@ -200,6 +218,9 @@ fun AppFilesPicker(multi: Boolean, already: List<String>, onClose: () -> Unit, o
               else -> "PDFs saved from your tools will appear here."
             },
           )
+        }
+        Spacer(Modifier.weight(1f))
+        SectionPager(page.index, page.count) { current = it }
         }
       }
 

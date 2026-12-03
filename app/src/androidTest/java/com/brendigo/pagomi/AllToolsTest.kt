@@ -282,6 +282,21 @@ class AllToolsTest {
     assertThrows(UserError::class.java) { run("redact", NoOpts, sample()) }
   }
 
+  @Test fun fileBasedMergePreservesPagesAndText() {
+    val first = File.createTempFile("merge-first-", ".pdf", appContext.cacheDir)
+    val second = File.createTempFile("merge-second-", ".pdf", appContext.cacheDir)
+    try {
+      first.writeBytes(sample(listOf("First document"), rich = false))
+      second.writeBytes(sample(listOf("Second document"), rich = false))
+      val output = ByteArrayOutputStream()
+      writeMergedPdf(listOf(first, second), output)
+      val bytes = output.toByteArray()
+      assertEquals(2, pages(bytes))
+      assertTrue(text(bytes, 0).contains("First document"))
+      assertTrue(text(bytes, 1).contains("Second document"))
+    } finally { first.delete(); second.delete() }
+  }
+
   @Test fun redactionRejectsInvalidPageAndRectangle() {
     val input = sample()
     assertThrows(UserError::class.java) { redactPdf(input, mapOf("999" to listOf(listOf(0f, 0f, 1f, 1f)))) }

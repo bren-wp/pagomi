@@ -129,7 +129,7 @@ fun ToolScreen(id: String, resume: Boolean, sourcePath: String = "", sourceName:
   var appFiles by remember { mutableStateOf(false) }
   var locked by remember { mutableStateOf<List<Picked>>(emptyList()) }
   var naming by remember { mutableStateOf<Pair<List<Output>, String>?>(null) }
-  var zipNaming by remember { mutableStateOf<List<Picked>?>(null) }
+  var fileNaming by remember { mutableStateOf<List<Picked>?>(null) }
   var parts by remember { mutableStateOf<List<Named>?>(null) } // a multi-file preview
   val multi = tool.input == Input.Pdfs
   val ready = files.size >= (if (multi) tool.min ?: 2 else 1)
@@ -179,8 +179,21 @@ fun ToolScreen(id: String, resume: Boolean, sourcePath: String = "", sourceName:
       error = ""
       results = emptyList()
       try {
-        if (tool.id == "zip" && mode == "run") {
-          zipNaming = files.toList()
+        if (tool.id in setOf("zip", "merge") && mode == "run") {
+          fileNaming = files.toList()
+          busy = ""
+          return@launch
+        }
+        if (tool.id == "merge" && mode == "preview") {
+          val tmp = withContext(Dispatchers.IO) {
+            val dir = File(appContext.cacheDir, "preview").apply { mkdirs() }
+            val file = File.createTempFile("merged-", ".pdf", dir)
+            try {
+              file.outputStream().use { writeMergedPdf(files.map { File(it.path) }, it) }
+              file
+            } catch (e: Exception) { file.delete(); throw e }
+          }
+          openFile(tmp.path, tmp.name)
           busy = ""
           return@launch
         }
@@ -335,23 +348,25 @@ fun ToolScreen(id: String, resume: Boolean, sourcePath: String = "", sourceName:
       }
     }
   }
-  zipNaming?.let { inputs ->
-    val name = stripPdf(inputs.first().name) + "-bundle"
+  fileNaming?.let { inputs ->
+    val zip = tool.id == "zip"
+    val name = stripPdf(inputs.first().name) + if (zip) "-bundle" else "-merged"
     val saveZip: (String) -> Unit = { typed ->
-      zipNaming = null
+      fileNaming = null
       scope.launch {
         busy = "run"
         try {
           results = listOf(withContext(Dispatchers.IO) {
-            saveFileZip(typed.removeSuffix(".zip"), inputs.map { it.name to File(it.path) })
+            if (zip) saveFileZip(typed.removeSuffix(".zip"), inputs.map { it.name to File(it.path) })
+            else saveMergedPdf(typed.removeSuffix(".pdf"), inputs.map { File(it.path) })
           })
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-        catch (_: Exception) { error = "Couldn’t create the ZIP. Your documents are unchanged." }
+        catch (_: Exception) { error = "Couldn’t save the document. Your original files are unchanged." }
         finally { busy = "" }
       }
     }
     PromptDialog("Save as", name, "Saved in Files.", "File name", "Save", "Discard",
-      onClose = { zipNaming = null }, onDismiss = { saveZip(name) }, onSubmit = saveZip)
+      onClose = { fileNaming = null }, onDismiss = { saveZip(name) }, onSubmit = saveZip)
   }
   naming?.let { (outs, name) ->
     // Only Discard throws the result away; back or a stray tap outside keeps it under the suggested name.
