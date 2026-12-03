@@ -30,6 +30,10 @@ jobs:
           test -n "$SDKMGR"
           yes | "$SDKMGR" --licenses >/dev/null || true
           "$SDKMGR" "platforms;android-36" "build-tools;36.0.0"
+      - name: Verify dependency retry policy
+        run: bash scripts/test_device_retry.sh
+      - name: Resolve dependencies and compile instrumentation APKs before emulator boot
+        run: bash scripts/run_device_tests.sh --prepare
       - name: Configure emulator acceleration with software fallback
         shell: bash
         run: |
