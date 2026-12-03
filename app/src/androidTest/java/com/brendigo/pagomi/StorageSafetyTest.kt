@@ -1,5 +1,6 @@
 package com.brendigo.pagomi
 
+import androidx.core.content.FileProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
@@ -41,6 +42,34 @@ class StorageSafetyTest {
       }
     } finally {
       source.delete()
+    }
+  }
+
+  @Test fun providerOnlyExposesDocumentAndTransferDirectories() {
+    val authority = "${appContext.packageName}.files"
+    val allowed = listOf(rootFolder(), File(appContext.cacheDir, "preview"),
+      File(appContext.cacheDir, "picked"), File(appContext.cacheDir, "drive"))
+    val denied = listOf(appContext.filesDir, appContext.cacheDir,
+      File(appContext.filesDir, "scans"), File(appContext.filesDir, "signature"),
+      File(appContext.filesDir, "sign-images"))
+    for (dir in allowed + denied) {
+      check(dir.exists() || dir.mkdirs())
+      val file = File.createTempFile("provider-test-", ".pdf", dir)
+      try {
+        file.writeBytes(byteArrayOf(1, 2, 3))
+        if (dir in allowed) {
+          val uri = FileProvider.getUriForFile(appContext, authority, file)
+          assertEquals("content", uri.scheme)
+          val bytes = appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+          assertTrue(bytes?.contentEquals(byteArrayOf(1, 2, 3)) == true)
+        } else {
+          assertThrows(IllegalArgumentException::class.java) {
+            FileProvider.getUriForFile(appContext, authority, file)
+          }
+        }
+      } finally {
+        file.delete()
+      }
     }
   }
 

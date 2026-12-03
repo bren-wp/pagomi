@@ -4,9 +4,10 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+  workflow_call:
 
 concurrency:
-  group: pagomi-device-tests-${{ github.head_ref || github.ref_name }}
+  group: pagomi-device-tests-${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
 permissions:
