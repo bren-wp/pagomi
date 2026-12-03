@@ -129,16 +129,15 @@ fun moveFileToRoot(path: String) = moveFile(path, rootFolder().path)
 private fun File.toSaved() = Saved(name, path, length(), lastModified())
 
 fun saveBytes(base: String, ext: String, bytes: ByteArray, folder: String? = null): Saved {
-  val f = freeFile(base, ext, outputDirectory(folder))
-  f.writeBytes(bytes)
+  val f = publishDocument(outputDirectory(folder), base, ext) { it.write(bytes) }
   Store.changed()
   return f.toSaved()
 }
 
 /** saveBytes() for output already written to the cache: moved in under a free name. */
 fun adoptTemp(tmp: File, base: String, ext: String, folder: String? = null): Saved {
-  val f = freeFile(base, ext, outputDirectory(folder))
-  if (!tmp.renameTo(f)) { tmp.copyTo(f); tmp.delete() }
+  val f = publishDocument(outputDirectory(folder), base, ext) { output -> tmp.inputStream().use { it.copyTo(output) } }
+  tmp.delete()
   Store.changed()
   return f.toSaved()
 }
@@ -290,7 +289,13 @@ suspend fun saveToDevice(f: Saved): String {
   val parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
   withContext(Dispatchers.IO) {
     val doc = DocumentsContract.createDocument(cr, parent, mimeOf(f.name), f.name) ?: error("Couldn't save there. Pick another folder.")
-    cr.openOutputStream(doc)?.use { out -> File(f.path).inputStream().use { it.copyTo(out) } }
+    try {
+      val stream = cr.openOutputStream(doc) ?: error("Couldn’t open the destination document.")
+      stream.use { out -> File(f.path).inputStream().use { it.copyTo(out) } }
+    } catch (e: Exception) {
+      runCatching { DocumentsContract.deleteDocument(cr, doc) }
+      throw e
+    }
   }
   return Uri.decode(tree.toString()).split('/', ':').lastOrNull { it.isNotEmpty() } ?: "your folder" // …/tree/primary:Download -> Download
 }
@@ -299,8 +304,8 @@ suspend fun saveToDevice(f: Saved): String {
 fun exportAs(pdf: Saved, toWord: Boolean): Saved {
   val tmp = if (toWord) pdfToDocx(pdf.path) else pdfToJpeg(pdf.path)
   val dir = File(pdf.path).parentFile ?: rootFolder()
-  val f = freeFile(pdf.name.replace(Regex("\\.pdf$", RegexOption.IGNORE_CASE), ""), tmp.extension, dir)
-  if (!tmp.renameTo(f)) { tmp.copyTo(f); tmp.delete() }
+  val f = publishDocument(outputDirectory(dir.path), pdf.name.replace(Regex("\\.pdf$", RegexOption.IGNORE_CASE), ""), tmp.extension) { output -> tmp.inputStream().use { it.copyTo(output) } }
+  tmp.delete()
   Store.changed()
   return f.toSaved()
 }

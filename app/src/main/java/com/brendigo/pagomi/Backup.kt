@@ -209,8 +209,7 @@ object Backup {
           conn.disconnect()
         }
       }
-      if (dest.exists()) dest.delete() // only replaced once the download fully succeeded
-      if (!tmp.renameTo(dest)) tmp.copyTo(dest, true)
+      replaceDownloadedDocument(tmp, dest)
       modified?.let { dest.setLastModified(parseTime(it)) }
     } finally {
       tmp.delete() // a failed download leaves no partial file behind
@@ -234,7 +233,7 @@ object Backup {
 
   private fun isPdf(name: String) = name.lowercase().endsWith(".pdf")
   private fun splitRel(rel: String): Pair<String, String> = rel.indexOf('/').let { if (it < 0) "" to rel else rel.substring(0, it) to rel.substring(it + 1) }
-  private fun localFile(rel: String): File = splitRel(rel).let { (dir, name) -> if (dir.isEmpty()) File(rootFolder(), name) else File(File(rootFolder(), dir), name) }
+  private fun localFile(rel: String): File = safeDriveDocument(rootFolder(), rel)
   private fun md5(f: File): String = MessageDigest.getInstance("MD5").let { d -> f.inputStream().use { s -> val b = ByteArray(65536); while (true) { val n = s.read(b); if (n < 0) break; d.update(b, 0, n) } }; d.digest().joinToString("") { "%02x".format(it) } }
 
   private fun scanLocal(): Pair<MutableMap<String, Local>, Set<String>> {
@@ -349,11 +348,13 @@ object Backup {
     val remote = LinkedHashMap<String, Remote>()
     val remoteFolders = LinkedHashMap<String, String>()
     for (item in listChildren(token, rootId)) {
+      if ((item.mime == FOLDER_MIME || isPdf(item.name)) && !safeDriveComponent(item.name)) throw UserError("Google Drive contains an unsupported document or folder name.")
       if (item.mime == FOLDER_MIME) remoteFolders.putIfAbsent(item.name, item.id)
       else if (isPdf(item.name) && item.name !in remote) remote[item.name] = Remote(item.id, item.size, item.md5, item.modified, rootId)
     }
     for ((folder, id) in remoteFolders.toList()) {
       for (item in listChildren(token, id)) {
+        if (item.mime != FOLDER_MIME && isPdf(item.name) && !safeDriveComponent(item.name)) throw UserError("Google Drive contains an unsupported document name.")
         val rel = "$folder/${item.name}"
         if (item.mime != FOLDER_MIME && isPdf(item.name) && rel !in remote) remote[rel] = Remote(item.id, item.size, item.md5, item.modified, id)
       }
@@ -395,7 +396,7 @@ object Backup {
       val src = localFiles.getValue(rel).file
       val dest = localFile(now)
       dest.parentFile?.mkdirs()
-      src.renameTo(dest)
+      if (dest.exists() || !src.renameTo(dest)) throw UserError("Couldn’t move the synced document safely.")
       localFiles.remove(rel)
       localFiles[now] = Local(dest, dest.length(), dest.lastModified())
       entries.remove(rel)
@@ -520,8 +521,9 @@ object Backup {
       val inDrive = folder in remoteFolders
       val hasFiles = afterFiles.keys.any { splitRel(it).first == folder }
       if (onPhone && !inDrive && !hasFiles) {
-        File(rootFolder(), folder).deleteRecursively()
-        syncedFolders.remove(folder)
+        // Only remove an actually empty folder; non-PDF exports must never be discarded by PDF sync.
+        val local = phoneFolder(folder)
+        if (local != null && local.delete()) syncedFolders.remove(folder)
       } else if (!onPhone && inDrive && !hasFiles) {
         if ((entries.keys + driveOnly.keys).none { splitRel(it).first == folder }) {
           trashInDrive(token, id)
@@ -697,7 +699,7 @@ object Backup {
   private fun driveFolders(token: String, root: String) = listChildren(token, root).filter { it.mime == FOLDER_MIME }.associate { it.name to it.id }
 
   // The phone copy of a Drive folder; null for a Drive name that can't be one ("..", or with a slash).
-  private fun phoneFolder(name: String) = name.takeIf { it.isNotBlank() && it != "." && it != ".." && cleanName(it) == it }?.let { File(rootFolder(), it) }
+  private fun phoneFolder(name: String) = name.takeIf(::safeDriveComponent)?.let { safeDriveDocument(rootFolder(), it) }
 
   // Folder renames and deletes from Files → Google Drive change both sides and the sync records in one go, so the next
   // sync has nothing to guess (and a big deleted folder doesn't trip its "many files vanished" safety stop).
