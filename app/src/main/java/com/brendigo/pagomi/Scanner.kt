@@ -215,8 +215,29 @@ fun Scanner(id: String?) {
       }
     }
   }
+  LaunchedEffect(doc.id) {
+    if (withContext(Dispatchers.IO) { ScanExportJournal.hasPending(doc.id) }) {
+      failure = "A previous PDF export needs recovery. Your current draft is safe."
+    }
+  }
   if (failure.isNotEmpty()) {
-    AppDialog({ failure = "" }, "Couldn’t save the PDF", failure) { Btn("OK", Modifier.fillMaxWidth().padding(top = 18.dp), kind = BtnKind.Secondary) { failure = "" } }
+    AppDialog({ failure = "" }, "Couldn’t save the PDF", failure) {
+      if (ScanExportJournal.hasPending(doc.id)) {
+        Btn("Keep draft and recover PDF", Modifier.fillMaxWidth().padding(top = 18.dp), busy = saving) {
+          scope.launch {
+            saving = true
+            try {
+              withContext(Dispatchers.IO) { ScanExportJournal.keepCurrentDraft(doc.id) }
+              Store.changed()
+              failure = ""
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: Exception) { failure = "The pending export could not be recovered. Your draft and recovery files have been retained." }
+            finally { saving = false }
+          }
+        }
+      }
+      Btn("OK", Modifier.fillMaxWidth().padding(top = 10.dp), kind = BtnKind.Secondary) { failure = "" }
+    }
   }
 }
 

@@ -282,6 +282,13 @@ class AllToolsTest {
     assertThrows(UserError::class.java) { run("redact", NoOpts, sample()) }
   }
 
+  @Test fun redactionRejectsInvalidPageAndRectangle() {
+    val input = sample()
+    assertThrows(UserError::class.java) { redactPdf(input, mapOf("999" to listOf(listOf(0f, 0f, 1f, 1f)))) }
+    assertThrows(UserError::class.java) { redactPdf(input, mapOf("0" to listOf(listOf(0.9f, 0f, 0.5f, 1f)))) }
+    assertThrows(UserError::class.java) { redactPdf(input, mapOf("0" to listOf(listOf(0f, 0f, 1f)))) }
+  }
+
   // ── Protect & shrink ──────────────────────────────────────────────────────
 
   @Test fun compress() {

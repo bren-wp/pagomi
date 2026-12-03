@@ -24,6 +24,7 @@ import com.tom_roush.pdfbox.pdmodel.encryption.AccessPermission
 import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
 import com.tom_roush.pdfbox.pdmodel.encryption.StandardProtectionPolicy
 import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
+import com.tom_roush.pdfbox.pdmodel.graphics.image.LosslessFactory
 import com.tom_roush.pdfbox.pdmodel.graphics.image.JPEGFactory
 import com.tom_roush.pdfbox.pdmodel.graphics.form.PDFormXObject
 import com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject
@@ -206,30 +207,40 @@ fun pageRotations(path: String): List<Int> = PDDocument.load(File(pathOf(path)))
  * the page as displayed.
  */
 fun redactPdf(bytes: ByteArray, boxes: Map<String, List<Box>>): ByteArray {
-  val tmp = File(appContext.cacheDir, "redact-${System.currentTimeMillis()}.pdf").apply { writeBytes(bytes) } // PdfRenderer needs a file
+  if (boxes.isEmpty() || boxes.values.all { it.isEmpty() }) fail("Mark at least one area to redact.")
+  val tmp = File.createTempFile("redact-", ".pdf", appContext.cacheDir)
   try {
+    tmp.writeBytes(bytes)
     PDDocument.load(tmp).use { doc ->
       val redacted = mutableSetOf<Int>()
       renderer(tmp.path).use { r ->
         for ((key, list) in boxes) {
-          val i = key.toIntOrNull() ?: continue
-          if (list.isEmpty() || i !in 0 until r.pageCount) continue
+          val i = key.toIntOrNull() ?: fail("Invalid redaction page.")
+          if (i !in 0 until r.pageCount) fail("Invalid redaction page.")
+          if (list.isEmpty()) continue
+          for (b in list) {
+            if (b.size != 4 || b.any { !it.isFinite() } ||
+              b[0] < 0f || b[1] < 0f || b[2] <= 0f || b[3] <= 0f ||
+              b[0] + b[2] > 1.00001f || b[1] + b[3] > 1.00001f) fail("Invalid redaction area.")
+          }
           val (w, h, image) = r.openPage(i).use { p ->
-            val bw = minOf(p.width * 3, 3000)
-            val bh = (p.height * bw.toFloat() / p.width).toInt().coerceAtLeast(1)
+            val scale = minOf(3.0, 3000.0 / maxOf(p.width, p.height).coerceAtLeast(1))
+            val bw = (p.width * scale).toInt().coerceAtLeast(1)
+            val bh = (p.height * scale).toInt().coerceAtLeast(1)
             val bitmap = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
             bitmap.eraseColor(Color.WHITE)
             p.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
             val canvas = Canvas(bitmap)
             val black = Paint().apply { color = Color.BLACK; style = Paint.Style.FILL }
             for (b in list) {
-              val x = b[0] * bw
-              val y = b[1] * bh
-              canvas.drawRect(x, y, x + b[2] * bw, y + b[3] * bh, black)
+              val left = kotlin.math.floor(b[0] * bw).coerceAtLeast(0f)
+              val top = kotlin.math.floor(b[1] * bh).coerceAtLeast(0f)
+              val right = kotlin.math.ceil((b[0] + b[2]) * bw).coerceAtMost(bw.toFloat())
+              val bottom = kotlin.math.ceil((b[1] + b[3]) * bh).coerceAtMost(bh.toFloat())
+              canvas.drawRect(left, top, right, bottom, black)
             }
             bitmap.setHasAlpha(false) // no soft mask in the PDF
-            val img = JPEGFactory.createFromImage(doc, bitmap, 0.9f)
-            bitmap.recycle()
+            val img = try { LosslessFactory.createFromImage(doc, bitmap) } finally { bitmap.recycle() }
             Triple(p.width.toFloat(), p.height.toFloat(), img)
           }
           val page = doc.getPage(i)
@@ -248,7 +259,7 @@ fun redactPdf(bytes: ByteArray, boxes: Map<String, List<Box>>): ByteArray {
       if (redacted.isNotEmpty()) {
         val catalog = doc.documentCatalog.cosObject
         // The document's title, author, subject and keywords (and their XMP copy) can repeat what was redacted.
-        listOf("AcroForm", "StructTreeRoot", "MarkInfo", "Metadata").forEach { catalog.removeItem(COSName.getPDFName(it)) }
+        listOf("AcroForm", "StructTreeRoot", "MarkInfo", "Metadata", "Names", "AF", "OpenAction", "AA", "Outlines", "OCProperties", "Collection", "PieceInfo").forEach { catalog.removeItem(COSName.getPDFName(it)) }
         doc.documentInformation = PDDocumentInformation()
         // Annotations elsewhere can still point at the removed ones, which would keep them, and their text, in the file.
         for ((i, page) in doc.pages.withIndex()) {

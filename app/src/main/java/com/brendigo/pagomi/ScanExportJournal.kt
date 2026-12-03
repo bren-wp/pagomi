@@ -1,12 +1,9 @@
 package com.brendigo.pagomi
 
-import android.system.ErrnoException
 import android.system.Os
-import android.system.OsConstants
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import java.io.File
-import java.io.IOException
 import java.security.MessageDigest
 
 @Serializable
@@ -98,6 +95,32 @@ internal object ScanExportJournal {
     }
   }
 
+  @Synchronized
+  fun hasPending(id: String): Boolean = File(directory(id), "record.json").isFile
+
+  /**
+   * Explicit conflict resolution: retain the current draft and keep the pending PDF
+   * as a separate document. Archive the journal rather than discard its evidence.
+   */
+  @Synchronized
+  fun keepCurrentDraft(id: String) {
+    val journal = directory(id)
+    val record = json.decodeFromString<ScanExportRecord>(File(journal, "record.json").readText())
+    require(record.version == 1 && record.next.id == id)
+    val target = safeDriveDocument(rootFolder(), record.relativeTarget)
+    val staged = File(journal, "output.pdf")
+    if (!target.isFile || target.digest() != record.outputSha256) {
+      check(staged.isFile && staged.digest() == record.outputSha256) { "The pending PDF is damaged." }
+      publishDocument(rootFolder(), record.next.name + " recovered", "pdf") { output ->
+        staged.inputStream().use { it.copyTo(output) }
+      }
+    }
+    val archive = File(appContext.filesDir, "scan-export-conflicts")
+    check(archive.isDirectory || archive.mkdirs() || archive.isDirectory)
+    val archived = File(archive, id + "-" + java.util.UUID.randomUUID())
+    Os.rename(journal.path, archived.path)
+  }
+
   private fun finish(id: String, record: ScanExportRecord, afterPublication: () -> Unit) {
     require(record.version == 1 && record.next.id == id) { "Invalid scan transaction." }
     val journal = directory(id)
@@ -112,11 +135,9 @@ internal object ScanExportJournal {
     check(current == record.previousMetadataSha256 || current == nextDigest) { "A newer draft exists." }
     if (!target.exists()) {
       check(staged.isFile && staged.digest() == record.outputSha256) { "Scan export is incomplete." }
-      try {
-        Os.link(staged.path, target.path)
-      } catch (e: ErrnoException) {
-        if (e.errno != OsConstants.EEXIST) throw IOException("Couldn't publish the scan.", e)
-      }
+      // Android SELinux may forbid hard links even within app-private storage.
+      // All local publishers share this monitor; the staged copy remains recoverable.
+      atomicPrivateWrite(target) { output -> staged.inputStream().use { it.copyTo(output) } }
     }
     check(target.isFile && target.digest() == record.outputSha256) { "Scan export conflicts with another document." }
     afterPublication()

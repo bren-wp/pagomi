@@ -201,6 +201,35 @@ class StorageSafetyTest {
     }
   }
 
+  @Test fun streamingZipKeepsAllNamesUniqueAndFlat() {
+    val source = File.createTempFile("zip-source-", ".pdf", appContext.cacheDir)
+    try {
+      source.writeBytes(byteArrayOf(1, 2, 3))
+      val output = java.io.ByteArrayOutputStream()
+      writeFileZip(listOf("a.pdf" to source, "2-a.pdf" to source, "a.pdf" to source, "../unsafe.pdf" to source), output)
+      val names = mutableListOf<String>()
+      java.util.zip.ZipInputStream(output.toByteArray().inputStream()).use { zip ->
+        while (true) {
+          val entry = zip.nextEntry ?: break
+          names.add(entry.name)
+          assertTrue(zip.readBytes().contentEquals(byteArrayOf(1, 2, 3)))
+          zip.closeEntry()
+        }
+      }
+      assertEquals(4, names.toSet().size)
+      assertTrue(names.none { '/' in it || '\\' in it })
+    } finally { source.delete() }
+  }
+
+  @Test fun inputBudgetRejectsOversizedDocumentBeforeAllocation() {
+    val source = File.createTempFile("budget-source-", ".pdf", appContext.cacheDir)
+    try {
+      source.writeBytes(byteArrayOf(1, 2, 3))
+      assertThrows(UserError::class.java) { readBoundedInputs(listOf(Picked(source.name, source.path)), 2L) }
+      assertEquals(3, readBoundedInputs(listOf(Picked(source.name, source.path)), 3L).single().bytes.size)
+    } finally { source.delete() }
+  }
+
   @Test fun missingFileRenameDoesNotPublishInventedPath() {
     val name = "missing-${UUID.randomUUID()}.pdf"
     val file = File(rootFolder(), name)

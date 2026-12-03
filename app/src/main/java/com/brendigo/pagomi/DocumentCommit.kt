@@ -2,7 +2,6 @@ package com.brendigo.pagomi
 
 import android.system.ErrnoException
 import android.system.Os
-import android.system.OsConstants
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -10,8 +9,8 @@ import java.io.OutputStream
 
 /**
  * Writes into private staging outside the visible document tree. The final name is
- * published only after the stream has been flushed and synced. Hard-link creation
- * is atomic and refuses to replace an existing destination, including concurrent saves.
+ * published only after the stream has been flushed and synced. The private document
+ * tree is managed by the app process; name allocation and rename share its journal lock.
  */
 internal fun publishDocument(dir: File, base: String, ext: String, write: (OutputStream) -> Unit): File {
   require(ext.matches(Regex("[A-Za-z0-9]{1,16}"))) { "Invalid document type." }
@@ -29,17 +28,21 @@ internal fun publishDocument(dir: File, base: String, ext: String, write: (Outpu
       output.fd.sync()
     }
     val name = cleanName(base).ifEmpty { "document" }
-    var number = 1
-    while (true) {
-      val suffix = if (number == 1) "" else " ($number)"
-      val destination = File(targetDir, "$name$suffix.$ext")
-      try {
-        Os.link(temporary.path, destination.path)
-        return destination
-      } catch (e: ErrnoException) {
-        if (e.errno != OsConstants.EEXIST) throw IOException("Couldn't save the document.", e)
+    return synchronized(ScanExportJournal) {
+      var number = 1
+      var destination: File
+      do {
+        val suffix = if (number == 1) "" else " ($number)"
+        destination = File(targetDir, "$name$suffix.$ext")
         number++
+      } while (destination.exists())
+      check(targetDir.isDirectory) { "Destination folder is unavailable." }
+      try {
+        Os.rename(temporary.path, destination.path)
+      } catch (e: ErrnoException) {
+        throw IOException("Couldn't save the document.", e)
       }
+      destination
     }
   } finally {
     temporary.delete()
@@ -79,7 +82,9 @@ internal fun atomicPrivateWrite(destination: File, write: (OutputStream) -> Unit
 
 /** Atomically installs a fully downloaded file; never deletes the old copy first. */
 internal fun replaceDownloadedDocument(source: File, destination: File) =
-  atomicPrivateWrite(destination) { output -> source.inputStream().use { it.copyTo(output) } }
+  synchronized(ScanExportJournal) {
+    atomicPrivateWrite(destination) { output -> source.inputStream().use { it.copyTo(output) } }
+  }
 
 internal fun safeDriveComponent(name: String): Boolean =
   name.isNotBlank() && cleanName(name) == name && name.none { it.isISOControl() }

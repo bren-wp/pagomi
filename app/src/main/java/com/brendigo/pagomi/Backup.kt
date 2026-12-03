@@ -396,7 +396,9 @@ object Backup {
       val src = localFiles.getValue(rel).file
       val dest = localFile(now)
       dest.parentFile?.mkdirs()
-      if (dest.exists() || !src.renameTo(dest)) throw UserError("Couldn’t move the synced document safely.")
+      synchronized(ScanExportJournal) {
+        if (dest.exists() || !src.renameTo(dest)) throw UserError("Couldn’t move the synced document safely.")
+      }
       localFiles.remove(rel)
       localFiles[now] = Local(dest, dest.length(), dest.lastModified())
       entries.remove(rel)

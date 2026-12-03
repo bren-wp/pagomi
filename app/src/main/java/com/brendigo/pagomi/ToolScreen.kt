@@ -99,7 +99,7 @@ private fun DetailsEditor(p: EditorProps) {
   LaunchedEffect(file.path) {
     if (p.value.str("for") == file.path) return@LaunchedEffect
     try {
-      val now = withContext(Dispatchers.IO) { readDetails(File(file.path).readBytes()) }
+      val now = withContext(Dispatchers.IO) { readDetails(readBoundedInputs(listOf(file)).single().bytes) }
       p.onChange { v -> now.entries.fold(v.with("for", file.path)) { acc, (k, s) -> acc.with(k, s) } }
     } catch (e: Exception) {
       p.onError("Could not read this PDF. Choose another document.")
@@ -129,6 +129,7 @@ fun ToolScreen(id: String, resume: Boolean, sourcePath: String = "", sourceName:
   var appFiles by remember { mutableStateOf(false) }
   var locked by remember { mutableStateOf<List<Picked>>(emptyList()) }
   var naming by remember { mutableStateOf<Pair<List<Output>, String>?>(null) }
+  var zipNaming by remember { mutableStateOf<List<Picked>?>(null) }
   var parts by remember { mutableStateOf<List<Named>?>(null) } // a multi-file preview
   val multi = tool.input == Input.Pdfs
   val ready = files.size >= (if (multi) tool.min ?: 2 else 1)
@@ -178,8 +179,13 @@ fun ToolScreen(id: String, resume: Boolean, sourcePath: String = "", sourceName:
       error = ""
       results = emptyList()
       try {
+        if (tool.id == "zip" && mode == "run") {
+          zipNaming = files.toList()
+          busy = ""
+          return@launch
+        }
         val outs = withContext(Dispatchers.Default) {
-          val inputs = files.map { Named(it.name, File(it.path).readBytes()) }
+          val inputs = readBoundedInputs(files)
           tool.run(inputs, opts)
         }
         val base = stripPdf(files[0].name)
@@ -190,8 +196,10 @@ fun ToolScreen(id: String, resume: Boolean, sourcePath: String = "", sourceName:
           outs.all { it.full } -> results = withContext(Dispatchers.IO) { outs.map { saveBytes(it.name, it.ext, it.bytes) } } // already named per input
           else -> naming = outs to if (outs.size == 1) nameOf(outs[0]) else base
         }
+      } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
       } catch (e: UserError) {
-        error = "Couldn’t open this PDF. Please choose another document."
+        error = e.message ?: "Couldn’t open this PDF. Please choose another document."
       } catch (_: OutOfMemoryError) {
         error = "This PDF is too big to work on in one go on this phone. Try splitting it first."
       } catch (e: Exception) {
@@ -293,7 +301,15 @@ fun ToolScreen(id: String, resume: Boolean, sourcePath: String = "", sourceName:
         if (results.size > 1) {
           Btn("Share all as one ZIP", Modifier.fillMaxWidth().padding(top = 10.dp), I.folderZipOutline, BtnKind.Secondary) {
             scope.launch {
-              val z = withContext(Dispatchers.IO) { saveBytes("${files.firstOrNull()?.name?.let(::stripPdf) ?: "export"}-all", "zip", zipFiles(results.map { Named(it.name, File(it.path).readBytes()) })) }
+              val z = try {
+                withContext(Dispatchers.IO) {
+                  saveFileZip("${files.firstOrNull()?.name?.let(::stripPdf) ?: "export"}-all", results.map { it.name to File(it.path) })
+                }
+              } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+              catch (_: Exception) {
+                error = "Couldn’t create the ZIP. Your documents are unchanged."
+                return@launch
+              }
               share(z.path, z.name)
             }
           }
@@ -318,6 +334,24 @@ fun ToolScreen(id: String, resume: Boolean, sourcePath: String = "", sourceName:
         }
       }
     }
+  }
+  zipNaming?.let { inputs ->
+    val name = stripPdf(inputs.first().name) + "-bundle"
+    val saveZip: (String) -> Unit = { typed ->
+      zipNaming = null
+      scope.launch {
+        busy = "run"
+        try {
+          results = listOf(withContext(Dispatchers.IO) {
+            saveFileZip(typed.removeSuffix(".zip"), inputs.map { it.name to File(it.path) })
+          })
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (_: Exception) { error = "Couldn’t create the ZIP. Your documents are unchanged." }
+        finally { busy = "" }
+      }
+    }
+    PromptDialog("Save as", name, "Saved in Files.", "File name", "Save", "Discard",
+      onClose = { zipNaming = null }, onDismiss = { saveZip(name) }, onSubmit = saveZip)
   }
   naming?.let { (outs, name) ->
     // Only Discard throws the result away; back or a stray tap outside keeps it under the suggested name.
