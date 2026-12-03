@@ -158,6 +158,49 @@ class StorageSafetyTest {
     }
   }
 
+  @Test fun interruptedScanPublicationRecoversMetadataWithoutDuplicateOutput() {
+    val doc = newDoc().copy(name = "journal-${UUID.randomUUID()}")
+    val source = File.createTempFile("journal-test-", ".pdf", appContext.cacheDir)
+    try {
+      source.writeBytes(byteArrayOf(1, 2, 3, 4))
+      saveDoc(doc)
+      assertThrows(java.io.IOException::class.java) {
+        ScanExportJournal.commit(doc, source, null) { throw java.io.IOException("interrupted after publication") }
+      }
+      val recovered = loadDoc(doc.id)!!
+      val output = File(recovered.pdf!!.path)
+      assertTrue(output.readBytes().contentEquals(byteArrayOf(1, 2, 3, 4)))
+      assertEquals(recovered.pdf, loadDoc(doc.id)?.pdf)
+      assertEquals(1, rootFolder().listFiles()?.count { it.name.startsWith(doc.name) })
+    } finally {
+      source.delete()
+      rootFolder().listFiles()?.filter { it.name.startsWith(doc.name) }?.forEach { it.delete() }
+      deleteDoc(doc.id)
+      File(appContext.filesDir, "scan-export-journal/${doc.id}").deleteRecursively()
+    }
+  }
+
+  @Test fun scanRecoveryDoesNotOverwriteNewerDraft() {
+    val doc = newDoc().copy(name = "journal-conflict-${UUID.randomUUID()}")
+    val source = File.createTempFile("journal-test-", ".pdf", appContext.cacheDir)
+    try {
+      source.writeBytes(byteArrayOf(5, 6, 7))
+      saveDoc(doc)
+      assertThrows(java.io.IOException::class.java) {
+        ScanExportJournal.commit(doc, source, null) { throw java.io.IOException("interrupted") }
+      }
+      saveDoc(doc.copy(name = "Newer draft"))
+      assertFalse(ScanExportJournal.recover(doc.id))
+      assertEquals("Newer draft", loadDoc(doc.id)?.name)
+      assertTrue(File(rootFolder(), "${doc.name}.pdf").isFile)
+    } finally {
+      source.delete()
+      rootFolder().listFiles()?.filter { it.name.startsWith(doc.name) }?.forEach { it.delete() }
+      deleteDoc(doc.id)
+      File(appContext.filesDir, "scan-export-journal/${doc.id}").deleteRecursively()
+    }
+  }
+
   @Test fun missingFileRenameDoesNotPublishInventedPath() {
     val name = "missing-${UUID.randomUUID()}.pdf"
     val file = File(rootFolder(), name)

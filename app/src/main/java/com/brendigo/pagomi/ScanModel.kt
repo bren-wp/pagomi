@@ -71,7 +71,7 @@ val PAGE_SIZES = listOf(
 fun uid(): String = java.lang.Long.toString(System.currentTimeMillis(), 36) + (1..5).map { "abcdefghijklmnopqrstuvwxyz0123456789".random() }.joinToString("")
 
 private fun scansRoot() = File(appContext.filesDir, "scans").apply { mkdirs() }
-private fun scanDirectory(id: String): File {
+internal fun scanDirectory(id: String): File {
   require(id.isNotBlank() && safeDriveComponent(id)) { "Invalid scan." }
   return safeDriveDocument(scansRoot(), id)
 }
@@ -132,16 +132,18 @@ fun deleteQuietly(path: String?) {
   if (path != null) runCatching { File(pathOf(path)).delete() }
 }
 
-@Synchronized
-fun saveDoc(doc: ScanDoc) {
+fun saveDoc(doc: ScanDoc) = synchronized(ScanExportJournal) {
   val bytes = json.encodeToString(doc.copy(modified = System.currentTimeMillis())).toByteArray(Charsets.UTF_8)
   atomicPrivateWrite(File(dirOf(doc.id), "doc.json")) { it.write(bytes) }
 }
 
-fun loadDoc(id: String): ScanDoc? = try {
-  json.decodeFromString<ScanDoc>(File(scanDirectory(id), "doc.json").readText())
-} catch (_: Exception) {
-  null
+fun loadDoc(id: String): ScanDoc? = synchronized(ScanExportJournal) {
+  try {
+    ScanExportJournal.recover(id)
+    json.decodeFromString<ScanDoc>(File(scanDirectory(id), "doc.json").readText())
+  } catch (_: Exception) {
+    null
+  }
 }
 
 fun listDocs(): List<ScanDoc> = (scansRoot().listFiles() ?: emptyArray()).filter { it.isDirectory }
@@ -191,9 +193,8 @@ suspend fun exportPdf(doc: ScanDoc): ScanDoc = withContext(Dispatchers.IO) {
     it.isFile && it.path.startsWith(root.path + File.separator) &&
       (it.parentFile == root || it.parentFile?.parentFile == root)
   }
-  val file = adoptTemp(tmp, doc.name, "pdf", old?.parent)
-  val next = doc.copy(pdf = PdfRef(file.path, file.name), saved = SavedScan(doc.name, doc.pages))
-  saveDoc(next)
+  val next = ScanExportJournal.commit(doc, tmp, old?.parentFile)
+  Store.changed()
   cleanFiles(next)
   next
 }
