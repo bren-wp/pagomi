@@ -38,7 +38,7 @@ From the receipt in your pocket to the document you need to sign, **pagomi.** br
 
 ## See pagomi. in action
 
-Actual Android screenshots from pagomi. 0.1.8, using sample documents.
+Actual Android screenshots from pagomi. 0.1.8, using sample documents. For newer verified previews, see the screenshot gallery archive included with each applicable [download](https://github.com/bren-wp/pagomi/releases).
 
 <p align="center">
   <img src="brending/screenshots/0.1.8/home.png" alt="Home" width="30%">

@@ -57,6 +57,19 @@ jobs:
           script: |
             bash scripts/run_device_tests.sh
             python3 scripts/capture_ci_screens.py
+      - name: Summarize actual instrumentation failures
+        if: always()
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import pathlib, xml.etree.ElementTree as ET
+          for path in pathlib.Path("app/build/outputs/androidTest-results").rglob("TEST*.xml"):
+              root = ET.parse(path).getroot()
+              print(path, root.attrib)
+              for case in root.iter("testcase"):
+                  for failure in list(case.findall("failure")) + list(case.findall("error")):
+                      print(case.get("classname"), case.get("name"), failure.text or failure.attrib)
+          PY
       - name: Upload genuine Android screenshots
         if: always()
         uses: actions/upload-artifact@v7
