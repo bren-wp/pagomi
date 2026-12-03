@@ -4,25 +4,32 @@ on:
   push:
     branches:
       - main
-      - feat/pagomi-fixed-screens
-    paths:
-      - 'app/**'
-      - 'build.gradle.kts'
-      - 'settings.gradle.kts'
-      - 'gradle/**'
-      - 'gradle.properties'
-      - '.github/workflows/debug-preview.yml'
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: pagomi-debug-preview-${{ github.ref_name }}
   cancel-in-progress: true
 
 jobs:
+  android-ci:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/bootstrap.yml
+    permissions:
+      contents: read
+  device-tests:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/device-tests.yml
+    permissions:
+      contents: read
   build-and-release:
+    needs: [android-ci, device-tests]
+    if: github.ref == 'refs/heads/main' && success()
+    permissions:
+      contents: write
+      actions: read
     runs-on: ubuntu-latest
     timeout-minutes: 55
     steps:
@@ -44,13 +51,22 @@ jobs:
         run: python3 scripts/check_native_16k.py app/build/outputs/apk/debug/app-debug.apk
       - name: Validate Android lint before publishing
         run: ./gradlew :app:lintDebug --no-daemon --stacktrace
+      - name: Download exact-revision device evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" -n pagomi-actual-screen-captures -D build/release-screens
+          gh run download "$GITHUB_RUN_ID" -n pagomi-device-test-results -D build/release-device-results
       - name: Collect preview artifacts
         shell: bash
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/debug/app-debug.apk dist/pagomi-0.1.12-debug.apk
-          cp app/build/outputs/bundle/debug/app-debug.aab dist/pagomi-0.1.12-debug.aab
-          sha256sum dist/* > dist/SHA256SUMS.txt
+          cp app/build/outputs/apk/debug/app-debug.apk dist/pagomi-0.1.13-debug.apk
+          cp app/build/outputs/bundle/debug/app-debug.aab dist/pagomi-0.1.13-debug.aab
+          unzip -t dist/pagomi-0.1.13-debug.aab
+          python3 scripts/verify_release_screens.py build/release-screens "$GITHUB_SHA" 0.1.13 dist/pagomi-0.1.13-screenshots.zip
+          (cd build/release-device-results && zip -qr "../../dist/pagomi-0.1.13-device-results.zip" .)
+          (cd dist && sha256sum *.apk *.aab *.zip > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
       - name: Upload preview builds
         uses: actions/upload-artifact@v7
         with:
@@ -62,7 +78,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
-          TAG="v0.1.12-debug.${GITHUB_SHA:0:7}"
-          gh release create "$TAG" dist/pagomi-0.1.12-debug.apk dist/pagomi-0.1.12-debug.aab dist/SHA256SUMS.txt \
-            --target "$GITHUB_SHA" --title "pagomi. 0.1.12 · Debug Preview" --prerelease \
-            --notes "Debug-only preview for testing pagomi. – PDF Scanner & Editor. APK uses Android's standard debug signing key. The AAB is a development artifact and is not a Play Store publishing bundle. Source: this tagged commit."
+          TAG="v0.1.13-debug.${GITHUB_SHA:0:7}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release already exists; refusing to replace published assets."
+            exit 1
+          fi
+          gh release create "$TAG" dist/pagomi-0.1.13-debug.apk dist/pagomi-0.1.13-debug.aab dist/pagomi-0.1.13-screenshots.zip dist/pagomi-0.1.13-device-results.zip dist/SHA256SUMS.txt \
+            --target "$GITHUB_SHA" --title "pagomi. 0.1.13 · Debug Preview" --prerelease \
+            --notes "Debug-only preview for testing pagomi. – PDF Scanner & Editor. APK uses Android's standard debug signing key. The AAB is a development artifact and is not a Play Store publishing bundle. Includes the actual emulator screenshots and device test evidence from this tagged commit. Screenshot capture does not establish 1:1 visual parity."

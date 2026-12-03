@@ -11,6 +11,7 @@ import com.google.android.gms.auth.api.identity.ClearTokenRequest
 import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.Scope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.tasks.await
 
 // Google's Authorization API: asks for the Drive "files this app created" scope and returns a short-lived access token.
@@ -39,7 +40,7 @@ object GoogleAuth {
   /** A drive.file token for exactly this account. Non-interactive never shows UI: it throws NeedsConsent instead. */
   suspend fun token(email: String, interactive: Boolean): String {
     val request = AuthorizationRequest.builder().setRequestedScopes(scopes).setAccount(Account(email, "com.google")).build()
-    val result = try { client.authorize(request).await() } catch (e: Exception) { throw UserError(describe(e)) }
+    val result = try { client.authorize(request).await() } catch (e: CancellationException) { throw e } catch (e: Exception) { throw UserError(describe(e)) }
     if (!result.hasResolution()) return result.accessToken ?: throw UserError("Google sign-in failed.")
     val pending = result.pendingIntent
     if (!interactive || pending == null) throw NeedsConsent(email)
@@ -59,8 +60,8 @@ object GoogleAuth {
 
   private fun describe(e: Exception): String =
     if (e is ApiException && e.statusCode == 10) {
-      "Google sign-in isn't set up for this app build. Add an Android OAuth client with this package name and signing SHA-1 in Google Cloud."
+      "Google Drive sign-in is currently unavailable. You can continue using pagomi. without connecting an account."
     } else {
-      e.message ?: "Google sign-in failed."
+      "Google sign-in failed. Please try again or continue without Google Drive."
     }
 }

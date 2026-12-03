@@ -71,7 +71,11 @@ val PAGE_SIZES = listOf(
 fun uid(): String = java.lang.Long.toString(System.currentTimeMillis(), 36) + (1..5).map { "abcdefghijklmnopqrstuvwxyz0123456789".random() }.joinToString("")
 
 private fun scansRoot() = File(appContext.filesDir, "scans").apply { mkdirs() }
-private fun dirOf(id: String) = File(scansRoot(), id).apply { mkdirs() }
+internal fun scanDirectory(id: String): File {
+  require(id.isNotBlank() && safeDriveComponent(id)) { "Invalid scan." }
+  return safeDriveDocument(scansRoot(), id)
+}
+private fun dirOf(id: String) = scanDirectory(id).apply { mkdirs() }
 
 fun newDoc(): ScanDoc {
   val d = Calendar.getInstance()
@@ -128,21 +132,25 @@ fun deleteQuietly(path: String?) {
   if (path != null) runCatching { File(pathOf(path)).delete() }
 }
 
-fun saveDoc(doc: ScanDoc) {
-  runCatching { File(dirOf(doc.id), "doc.json").writeText(json.encodeToString(doc.copy(modified = System.currentTimeMillis()))) }
+fun saveDoc(doc: ScanDoc) = synchronized(ScanExportJournal) {
+  val bytes = json.encodeToString(doc.copy(modified = System.currentTimeMillis())).toByteArray(Charsets.UTF_8)
+  atomicPrivateWrite(File(dirOf(doc.id), "doc.json")) { it.write(bytes) }
 }
 
-fun loadDoc(id: String): ScanDoc? = try {
-  json.decodeFromString<ScanDoc>(File(File(scansRoot(), id), "doc.json").readText())
-} catch (_: Exception) {
-  null
+fun loadDoc(id: String): ScanDoc? = synchronized(ScanExportJournal) {
+  try {
+    ScanExportJournal.recover(id)
+    json.decodeFromString<ScanDoc>(File(scanDirectory(id), "doc.json").readText())
+  } catch (_: Exception) {
+    null
+  }
 }
 
 fun listDocs(): List<ScanDoc> = (scansRoot().listFiles() ?: emptyArray()).filter { it.isDirectory }
   .mapNotNull { loadDoc(it.name) }.filter { it.pages.isNotEmpty() }.sortedByDescending { it.modified }
 
 fun deleteDoc(id: String) {
-  runCatching { File(scansRoot(), id).deleteRecursively() }
+  runCatching { scanDirectory(id).deleteRecursively() }
 }
 
 // Everything a user can change, minus render output, so re-renders don't count as edits.
@@ -160,12 +168,12 @@ object ScanPrefs {
     private set
 
   fun save(on: Boolean) {
+    atomicPrivateWrite(file) { it.write((if (on) "on" else "off").toByteArray(Charsets.UTF_8)) }
     searchable = on
-    runCatching { file.writeText(if (on) "on" else "off") }
   }
 }
 
-/** Builds the PDF into Files. Re-saving an edited scan replaces its earlier PDF under the same name. */
+/** Builds a new PDF version without destroying an earlier saved version. */
 suspend fun exportPdf(doc: ScanDoc): ScanDoc = withContext(Dispatchers.IO) {
   if (doc.pages.isEmpty()) fail("At least one page is required to create a PDF.")
   val images = ArrayList<String>()
@@ -178,14 +186,15 @@ suspend fun exportPdf(doc: ScanDoc): ScanDoc = withContext(Dispatchers.IO) {
   // An invisible text layer over the words, so the scan can be searched and copied. Best effort: a page OCR can't
   // read (or any OCR failure) just leaves the PDF as plain pictures.
   if (ScanPrefs.searchable) runCatching { ocrPdf(tmp.readBytes()) }.getOrNull()?.let { tmp.writeBytes(it) }
-  // Replace the earlier PDF wherever it is now: moves and renames in Files keep `pdf` pointing at it. Only ever that
-  // exact file: if it's gone, the new PDF is saved fresh rather than replacing some other file with the same name.
-  val old = doc.pdf?.let { File(pathOf(it.path)) }?.takeIf { it.isFile }
-  val folder = old?.parent
-  if (old != null) removeFile(old.path)
-  val file = adoptTemp(tmp, doc.name, "pdf", folder)
-  val next = doc.copy(pdf = PdfRef(file.path, file.name), saved = SavedScan(doc.name, doc.pages))
-  saveDoc(next)
+  // Keep the previous PDF even if the process dies between publication and the metadata commit.
+  // A new version gets a collision-free name; neither the previous version nor the draft is discarded.
+  val root = rootFolder().canonicalFile
+  val old = doc.pdf?.let { File(pathOf(it.path)).canonicalFile }?.takeIf {
+    it.isFile && it.path.startsWith(root.path + File.separator) &&
+      (it.parentFile == root || it.parentFile?.parentFile == root)
+  }
+  val next = ScanExportJournal.commit(doc, tmp, old?.parentFile)
+  Store.changed()
   cleanFiles(next)
   next
 }

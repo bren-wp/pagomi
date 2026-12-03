@@ -8,10 +8,11 @@ on:
     branches:
       - main
   workflow_dispatch:
+  workflow_call:
 
 concurrency:
-  group: android-pagomi-${{ github.head_ref || github.ref_name }}
-  cancel-in-progress: true
+  group: android-pagomi-${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: false
 
 permissions:
   contents: read

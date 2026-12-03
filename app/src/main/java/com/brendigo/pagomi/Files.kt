@@ -152,7 +152,7 @@ fun FilesTab() {
       if (place != Place.Phone) SearchField(query, { query = it }, "Search files…", Modifier.testTag("files-search"))
       when (place) {
         Place.Phone -> PagedColumn(Modifier.weight(1f).fillMaxWidth()) { PhoneFiles(query) }
-        Place.Drive -> PagedColumn(Modifier.weight(1f).fillMaxWidth()) {
+        Place.Drive -> Column(Modifier.weight(1f).fillMaxWidth()) {
           DriveFiles(query, driveFolder) { driveFolder = it; query = "" }
         }
         Place.Saved -> {
@@ -424,8 +424,9 @@ private fun ColumnScope.DriveFiles(query: String, folder: String?, onOpenFolder:
     picked = next.ifEmpty { null } // unticking the last one leaves selection
   }
 
-  // The selection bar floats over the bottom of the screen, so it stays in reach however far the list is scrolled.
-  Floating(picked != null) {
+  // Selection actions are a fixed footer, independent of the visible document page.
+  val selectionBar: @Composable () -> Unit = {
+    if (picked != null) {
     val shape = RoundedCornerShape(Radius.card)
     Row(
       Modifier.fillMaxWidth().shadow(14.dp, shape).background(c.surface, shape).border(0.6.dp, c.lineStrong, shape).padding(8.dp),
@@ -443,6 +444,7 @@ private fun ColumnScope.DriveFiles(query: String, folder: String?, onOpenFolder:
         )
       }
       Btn("Download", icon = I.downloadOutline, busy = downloading.isNotEmpty(), enabled = toFetch.isNotEmpty(), height = 46.dp) { download(chosen) }
+    }
     }
   }
 
@@ -468,16 +470,29 @@ private fun ColumnScope.DriveFiles(query: String, folder: String?, onOpenFolder:
   if (downloading.isNotEmpty() && picked == null) T(downloading, Type.small, c.sub, Modifier.padding(vertical = 4.dp))
 
   if (data != null) ChipRow(DriveFilter.entries.map { it to it.label }, filter, Modifier.padding(top = 12.dp, bottom = 4.dp)) { filter = it }
+  BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+    val total = folders.size + shown.size
+    val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+    val rowHeight = 112.dp * scale // includes a possible date heading for every row
+    val fullCapacity = (maxHeight / rowHeight).toInt().coerceAtLeast(1)
+    val capacity = ((maxHeight - if (total > fullCapacity) 52.dp else 0.dp).coerceAtLeast(1.dp) / rowHeight).toInt().coerceAtLeast(1)
+    var current by rememberSaveable(folder, query, filter, capacity) { mutableStateOf(0) }
+    val page = fixedListPage(total, current, capacity)
+    val pageFolders = folders.drop(page.start).take((page.endExclusive - page.start).coerceAtLeast(0))
+    val fileStart = (page.start - folders.size).coerceAtLeast(0)
+    val fileEnd = (page.endExclusive - folders.size).coerceAtLeast(0)
+    val pageFiles = shown.subList(fileStart, fileEnd)
+    Column(Modifier.fillMaxSize()) {
   when {
     data == null && problem.isEmpty() -> Spinner(c.accent, modifier = Modifier.padding(top = 40.dp).align(Alignment.CenterHorizontally))
     folders.isEmpty() && shown.isEmpty() && filter != DriveFilter.All && data != null -> T(
       "No ${filter.label.lowercase()} files here.", Type.body, c.sub, Modifier.fillMaxWidth().padding(top = 28.dp), align = TextAlign.Center,
     )
     folders.isNotEmpty() || shown.isNotEmpty() -> {
-      if (folders.isNotEmpty()) {
+      if (pageFolders.isNotEmpty()) {
         GroupLabel("Folders")
         Group {
-          folders.forEachIndexed { i, name ->
+          pageFolders.forEachIndexed { i, name ->
             ListRow(
               name, first = i == 0, lead = { FolderGlyph() }, subtitle = plural(all.count { it.folder == name }, "file"),
               onClick = { onOpenFolder(name) }, onLongClick = { folderMenu = name },
@@ -488,7 +503,7 @@ private fun ColumnScope.DriveFiles(query: String, folder: String?, onOpenFolder:
           }
         }
       }
-      byDay(shown) { it.modified }.forEachIndexed { gi, (label, items) ->
+      byDay(pageFiles) { it.modified }.forEachIndexed { gi, (label, items) ->
         val ids = items.map { it.id }
         val allOn = picked != null && ids.all { picked!!.contains(it) }
         GroupLabel(label, if (picked != null) (if (allOn) "Deselect" else "Select all") else null, { toggle(ids, !allOn) })
@@ -520,6 +535,11 @@ private fun ColumnScope.DriveFiles(query: String, folder: String?, onOpenFolder:
       Type.body, c.sub, Modifier.fillMaxWidth().padding(top = 40.dp), align = TextAlign.Center,
     )
   }
+      Spacer(Modifier.weight(1f))
+      SectionPager(page.index, page.count) { current = it }
+    }
+  }
+  selectionBar()
   val folderAct = { name: String, fn: suspend () -> Unit ->
     scope.launch {
       busyId = name
@@ -558,8 +578,4 @@ private fun ColumnScope.DriveFiles(query: String, folder: String?, onOpenFolder:
     ) { folderAct(name) { Backup.deleteFolder(name) } }
   }
 
-  T(
-    if (picked != null) "Tap files to add or remove them." else "Hold a file to pick several.",
-    Type.small.copy(fontSize = Type.small.fontSize * 0.9f), c.faint, Modifier.fillMaxWidth().padding(top = 12.dp), align = TextAlign.Center,
-  )
 }

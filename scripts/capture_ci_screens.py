@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Capture actual pagomi screens on a disposable CI emulator, not concept art."""
 import json
+import hashlib
 import struct
 import zlib
 import os
@@ -301,7 +302,9 @@ def main():
     navigate("Tools")
     capture_tools()
     (OUT / "capture-metadata.json").write_text(json.dumps({
-        "commit": os.getenv("GITHUB_SHA", ""),
+        "commit": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+        "version": re.search(r'versionName\s*=\s*"([^"]+)"', Path("app/build.gradle.kts").read_text()).group(1),
+        "sha256": {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(OUT.glob("*.png"))},
         "api": adb("shell", "getprop", "ro.build.version.sdk").strip(),
         "display": adb("shell", "wm", "size").strip(),
         "density": adb("shell", "wm", "density").strip(),

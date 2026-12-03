@@ -47,25 +47,25 @@ fun cleanName(s: String) = s.replace(BAD, "_").trim().takeUnless { it == "." || 
 
 fun rootFolder(): File = File(appContext.filesDir, "pagomi.").apply { mkdirs() }
 
-fun createFolder(name: String): Folder {
+fun createFolder(name: String): Folder = synchronized(ScanExportJournal) {
   val clean = cleanName(name).ifEmpty { "New Folder" }
   var d = File(rootFolder(), clean)
   var i = 2
   while (d.exists()) d = File(rootFolder(), "$clean (${i++})")
   check(d.mkdirs() && d.isDirectory) { "Could not create folder." }
   Store.changed()
-  return Folder(d.name, d.path)
+  Folder(d.name, d.path)
 }
 
 fun listFolders(): List<Folder> = rootFolder().listFiles()?.filter { it.isDirectory }?.map { Folder(it.name, it.path) }
   ?.sortedBy { it.name.lowercase() } ?: emptyList()
 
-fun renameFolder(path: String, newName: String) {
+fun renameFolder(path: String, newName: String): Unit = synchronized(ScanExportJournal) {
   val clean = cleanName(newName)
   val d = File(path)
-  if (clean.isEmpty() || !insideRoot(path) || !d.isDirectory || d.name == clean) return
+  if (clean.isEmpty() || !insideRoot(path) || !d.isDirectory || d.name == clean) return@synchronized
   val target = File(rootFolder(), clean)
-  if (target.exists()) return // avoid collision with an existing folder
+  if (target.exists()) return@synchronized // avoid collision with an existing folder
   if (d.renameTo(target)) relinkFolder(d.path, target.path)
   Store.changed()
 }
@@ -81,19 +81,19 @@ private fun outputDirectory(path: String?): File {
 }
 
 // Only ever deletes inside the app's "pagomi." folder: never a file the user picked from their own storage.
-fun removeFolder(path: String) {
-  if (!insideRoot(path)) return
+fun removeFolder(path: String): Unit = synchronized(ScanExportJournal) {
+  if (!insideRoot(path)) return@synchronized
   File(path).deleteRecursively()
   Store.changed()
 }
 
-fun removeFile(path: String) {
-  if (!insideRoot(path)) return
+fun removeFile(path: String): Unit = synchronized(ScanExportJournal) {
+  if (!insideRoot(path)) return@synchronized
   File(path).delete()
   Store.changed()
 }
 
-fun clearFiles() {
+fun clearFiles(): Unit = synchronized(ScanExportJournal) {
   rootFolder().deleteRecursively()
   rootFolder()
   Store.changed()
@@ -112,14 +112,14 @@ private fun freeFile(base: String, ext: String, dir: File = rootFolder()): File 
 private fun moveInto(f: File, dir: File): File {
   val dot = f.name.lastIndexOf('.')
   val target = freeFile(if (dot > 0) f.name.substring(0, dot) else f.name, if (dot > 0) f.name.substring(dot + 1) else "pdf", dir)
-  if (!f.renameTo(target)) { f.copyTo(target); f.delete() }
+  check(f.renameTo(target)) { "Couldn't move the document safely." }
   return target
 }
 
-fun moveFile(path: String, folderPath: String) {
-  val f = File(path).takeIf { insideRoot(path) && it.isFile } ?: return
+fun moveFile(path: String, folderPath: String): Unit = synchronized(ScanExportJournal) {
+  val f = File(path).takeIf { insideRoot(path) && it.isFile } ?: return@synchronized
   val dir = outputDirectory(folderPath)
-  if (f.parentFile?.canonicalFile == dir.canonicalFile) return
+  if (f.parentFile?.canonicalFile == dir.canonicalFile) return@synchronized
   relinkPdf(path, moveInto(f, dir).toSaved()) // a scan's PDF stays linked to its scan wherever it goes
   Store.changed()
 }
@@ -129,31 +129,30 @@ fun moveFileToRoot(path: String) = moveFile(path, rootFolder().path)
 private fun File.toSaved() = Saved(name, path, length(), lastModified())
 
 fun saveBytes(base: String, ext: String, bytes: ByteArray, folder: String? = null): Saved {
-  val f = freeFile(base, ext, outputDirectory(folder))
-  f.writeBytes(bytes)
+  val f = publishDocument(outputDirectory(folder), base, ext) { it.write(bytes) }
   Store.changed()
   return f.toSaved()
 }
 
 /** saveBytes() for output already written to the cache: moved in under a free name. */
 fun adoptTemp(tmp: File, base: String, ext: String, folder: String? = null): Saved {
-  val f = freeFile(base, ext, outputDirectory(folder))
-  if (!tmp.renameTo(f)) { tmp.copyTo(f); tmp.delete() }
+  val f = publishDocument(outputDirectory(folder), base, ext) { output -> tmp.inputStream().use { it.copyTo(output) } }
+  tmp.delete()
   Store.changed()
   return f.toSaved()
 }
 
 /** Keeps the extension; a name that's taken gets " (2)" like any save. Returns the file under its new name. */
-fun renameFile(f: Saved, newName: String): Saved {
+fun renameFile(f: Saved, newName: String): Saved = synchronized(ScanExportJournal) {
   val ext = f.name.substringAfterLast('.', "pdf")
   val base = newName.trim().replace(Regex("\\.$ext$", RegexOption.IGNORE_CASE), "")
-  if (base.isEmpty() || "$base.$ext" == f.name) return f
+  if (base.isEmpty() || "$base.$ext" == f.name) return@synchronized f
   val src = File(f.path)
-  if (!insideRoot(f.path) || !src.isFile) return f
+  if (!insideRoot(f.path) || !src.isFile) return@synchronized f
   val dest = freeFile(base, ext, src.parentFile ?: rootFolder())
-  if (!src.renameTo(dest)) return f
+  if (!src.renameTo(dest)) return@synchronized f
   Store.changed() // Drive sync spots the same content under a new name and renames it there too
-  return dest.toSaved()
+  dest.toSaved()
 }
 
 fun listFiles(folder: String? = null): List<Saved> {
@@ -290,7 +289,13 @@ suspend fun saveToDevice(f: Saved): String {
   val parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
   withContext(Dispatchers.IO) {
     val doc = DocumentsContract.createDocument(cr, parent, mimeOf(f.name), f.name) ?: error("Couldn't save there. Pick another folder.")
-    cr.openOutputStream(doc)?.use { out -> File(f.path).inputStream().use { it.copyTo(out) } }
+    try {
+      val stream = cr.openOutputStream(doc) ?: error("Couldn’t open the destination document.")
+      stream.use { out -> File(f.path).inputStream().use { it.copyTo(out) } }
+    } catch (e: Exception) {
+      runCatching { DocumentsContract.deleteDocument(cr, doc) }
+      throw e
+    }
   }
   return Uri.decode(tree.toString()).split('/', ':').lastOrNull { it.isNotEmpty() } ?: "your folder" // …/tree/primary:Download -> Download
 }
@@ -299,8 +304,8 @@ suspend fun saveToDevice(f: Saved): String {
 fun exportAs(pdf: Saved, toWord: Boolean): Saved {
   val tmp = if (toWord) pdfToDocx(pdf.path) else pdfToJpeg(pdf.path)
   val dir = File(pdf.path).parentFile ?: rootFolder()
-  val f = freeFile(pdf.name.replace(Regex("\\.pdf$", RegexOption.IGNORE_CASE), ""), tmp.extension, dir)
-  if (!tmp.renameTo(f)) { tmp.copyTo(f); tmp.delete() }
+  val f = publishDocument(outputDirectory(dir.path), pdf.name.replace(Regex("\\.pdf$", RegexOption.IGNORE_CASE), ""), tmp.extension) { output -> tmp.inputStream().use { it.copyTo(output) } }
+  tmp.delete()
   Store.changed()
   return f.toSaved()
 }
