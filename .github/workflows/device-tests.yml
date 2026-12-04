@@ -30,6 +30,8 @@ jobs:
           test -n "$SDKMGR"
           yes | "$SDKMGR" --licenses >/dev/null || true
           "$SDKMGR" "platforms;android-36" "build-tools;36.0.0"
+      - name: Test release screenshot validation
+        run: python3 scripts/test_verify_release_screens.py
       - name: Verify dependency retry policy
         run: bash scripts/test_device_retry.sh
       - name: Resolve dependencies and compile instrumentation APKs before emulator boot
@@ -61,6 +63,12 @@ jobs:
           script: |
             bash scripts/run_device_tests.sh
             python3 scripts/capture_ci_screens.py
+      - name: Validate screenshot evidence before upload
+        shell: bash
+        run: |
+          VERSION=$(sed -n 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' app/build.gradle.kts)
+          test -n "$VERSION"
+          python3 scripts/verify_release_screens.py build/visual-evidence "$(git rev-parse HEAD)" "$VERSION" build/device-ci/verified-screens.zip
       - name: Summarize actual instrumentation failures
         if: always()
         shell: bash
